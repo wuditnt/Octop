@@ -37,6 +37,32 @@ async def test_ensure_mcp_oauth_url_rejects_foreign_host() -> None:
 
 
 @pytest.mark.asyncio
+async def test_ensure_mcp_oauth_url_allows_cross_host_when_requested() -> None:
+    with patch(
+        "octop.infra.connectors.oauth.mcp.validate_https_url_resolved",
+        new_callable=AsyncMock,
+    ):
+        url = await _ensure_mcp_oauth_url(
+            "https://miaoda.feishu.cn/oauth/authorize",
+            issuer="https://uih.feishuapp.com",
+            field="authorization_endpoint",
+            allow_cross_host=True,
+        )
+    assert url == "https://miaoda.feishu.cn/oauth/authorize"
+
+
+@pytest.mark.asyncio
+async def test_ensure_mcp_oauth_url_cross_host_still_blocks_private_ips() -> None:
+    with pytest.raises(ValueError, match="private or reserved"):
+        await _ensure_mcp_oauth_url(
+            "https://127.0.0.1/oauth/token",
+            issuer="https://uih.feishuapp.com",
+            field="token_endpoint",
+            allow_cross_host=True,
+        )
+
+
+@pytest.mark.asyncio
 async def test_validate_metadata_endpoints_rejects_poisoned_metadata() -> None:
     issuer = issuer_for_kind("notion")
     metadata = {

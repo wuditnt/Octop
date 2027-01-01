@@ -1953,6 +1953,8 @@ async def oauth_callback(
             tokens["oauth_client_secret"] = ctx["client_secret"]
         if ctx.get("token_endpoint"):
             tokens["oauth_token_endpoint"] = ctx["token_endpoint"]
+        if ctx.get("allow_cross_host") is True:
+            tokens["oauth_allow_cross_host"] = True
         delete_oauth_ctx(server.services.settings_repo, row.state_id)
     except Exception as exc:
         logger.exception("oauth callback failed for %s", row.kind)

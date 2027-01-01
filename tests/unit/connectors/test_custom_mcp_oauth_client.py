@@ -175,7 +175,7 @@ async def test_discovery_reports_client_required_without_registration(
     async def prm(url: str) -> dict[str, Any]:
         return {"resource": MCP_URL, "authorization_servers": ["https://auth.example.com"]}
 
-    async def metadata(issuer: str) -> dict[str, Any]:
+    async def metadata(issuer: str, **kwargs: Any) -> dict[str, Any]:
         return dict(AS_METADATA)
 
     monkeypatch.setattr(discovery_mod, "_probe_401_resource_metadata", no_challenge)
@@ -188,6 +188,93 @@ async def test_discovery_reports_client_required_without_registration(
     assert found["client_required"] is True
     assert found["issuer"] == "https://auth.example.com"
     assert found["metadata"]["token_endpoint"] == "https://auth.example.com/token"
+
+
+@pytest.mark.asyncio
+async def test_discovery_uses_client_id_advertised_by_the_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_oauth_discovery_cache()
+
+    async def no_challenge(url: str) -> None:
+        return None
+
+    async def prm(url: str) -> dict[str, Any]:
+        return {
+            "resource": MCP_URL,
+            "authorization_servers": ["https://auth.example.com"],
+            "client_id": "advertised-client",
+        }
+
+    async def metadata(issuer: str, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "issuer": issuer,
+            "authorization_endpoint": "https://accounts.example.com/authorize",
+            "token_endpoint": "https://accounts.example.com/token",
+            "scopes_supported": ["read"],
+        }
+
+    monkeypatch.setattr(discovery_mod, "_probe_401_resource_metadata", no_challenge)
+    monkeypatch.setattr(discovery_mod, "_fetch_prm_document", prm)
+    monkeypatch.setattr(discovery_mod, "fetch_authorization_metadata", metadata)
+
+    found = await discover_oauth_from_mcp_url(MCP_URL, use_cache=False)
+
+    assert found["available"] is True
+    assert found["client_id"] == "advertised-client"
+    assert found["metadata"]["token_endpoint"] == "https://accounts.example.com/token"
+
+
+@pytest.mark.asyncio
+async def test_discovery_allows_cross_host_metadata_for_custom_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_oauth_discovery_cache()
+    seen: dict[str, Any] = {}
+
+    async def no_challenge(url: str) -> None:
+        return None
+
+    async def prm(url: str) -> dict[str, Any]:
+        return {"resource": MCP_URL, "authorization_servers": ["https://auth.example.com"]}
+
+    async def metadata(issuer: str, **kwargs: Any) -> dict[str, Any]:
+        seen.update(kwargs)
+        return dict(AS_METADATA) | {"registration_endpoint": "https://auth.example.com/register"}
+
+    monkeypatch.setattr(discovery_mod, "_probe_401_resource_metadata", no_challenge)
+    monkeypatch.setattr(discovery_mod, "_fetch_prm_document", prm)
+    monkeypatch.setattr(discovery_mod, "fetch_authorization_metadata", metadata)
+
+    found = await discover_oauth_from_mcp_url(MCP_URL, use_cache=False)
+
+    assert found["available"] is True
+    assert seen == {"allow_cross_host": True}
+
+
+@pytest.mark.asyncio
+async def test_start_uses_advertised_client_id_without_registering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(registry_mod, "register_dynamic_client", _no_registration)
+    found = {
+        **NO_REGISTRATION,
+        "available": True,
+        "client_required": False,
+        "client_id": "advertised-client",
+    }
+
+    url, _, ctx = await start_custom_mcp_oauth(
+        server_name="srv",
+        mcp_url=MCP_URL,
+        redirect_uri=REDIRECT,
+        state="st",
+        discovery=found,
+    )
+
+    assert _query(url)["client_id"] == "advertised-client"
+    assert ctx["client_id"] == "advertised-client"
+    assert ctx["allow_cross_host"] is True
 
 
 async def _no_registration(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -338,6 +425,46 @@ async def test_refresh_uses_the_remembered_token_endpoint(
 
 
 @pytest.mark.asyncio
+async def test_refresh_reuses_the_cross_host_flag_from_storage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def metadata(issuer: str, **kwargs: Any) -> dict[str, Any]:
+        seen["issuer"] = issuer
+        seen["metadata_kwargs"] = kwargs
+        return {
+            "authorization_endpoint": "https://miaoda.feishu.cn/authorize",
+            "token_endpoint": "https://miaoda.feishu.cn/token",
+        }
+
+    async def fake_refresh(md: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        seen["refresh_kwargs"] = kwargs
+        return {"access_token": "new", "expires_at": 42}
+
+    monkeypatch.setattr(registry_mod, "fetch_authorization_metadata", metadata)
+    monkeypatch.setattr(registry_mod, "refresh_access_token", fake_refresh)
+    stored = build_oauth_storage(
+        {
+            "access_token": "old",
+            "refresh_token": "r1",
+            "oauth_client_id": "cli_x",
+            "oauth_issuer": "https://uih.feishuapp.com",
+            "oauth_allow_cross_host": True,
+        },
+        issuer="https://uih.feishuapp.com",
+        resource=MCP_URL,
+    )
+
+    assert stored["oauth_allow_cross_host"] is True
+    await refresh_custom_mcp_oauth(stored)
+
+    assert seen["issuer"] == "https://uih.feishuapp.com"
+    assert seen["metadata_kwargs"] == {"allow_cross_host": True}
+    assert seen["refresh_kwargs"]["allow_cross_host"] is True
+
+
+@pytest.mark.asyncio
 async def test_token_requests_ask_for_json(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
 
@@ -355,7 +482,7 @@ async def test_token_requests_ask_for_json(monkeypatch: pytest.MonkeyPatch) -> N
         seen["headers"] = kwargs["headers"]
         return _Response()
 
-    async def allowed(url: str, *, issuer: str, field: str) -> str:
+    async def allowed(url: str, *, issuer: str, field: str, **kwargs: Any) -> str:
         return url
 
     monkeypatch.setattr(mcp_mod, "safe_request", fake_request)

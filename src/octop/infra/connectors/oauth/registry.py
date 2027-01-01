@@ -164,6 +164,10 @@ async def _start_mcp_oauth_from_discovery(
         "redirect_uri": redirect_uri,
         "issuer": issuer,
     }
+    if flow == "custom_mcp":
+        # User-defined MCP authorization servers may host authorize/token on a
+        # sibling domain of the issuer (validated as public https at fetch time).
+        ctx["allow_cross_host"] = True
     if server_name:
         ctx["server_name"] = server_name
     if mcp_url:
@@ -300,7 +304,7 @@ async def start_custom_mcp_oauth(
     resource = str(found.get("resource") or "").strip() or None
     metadata = found.get("metadata")
     if not isinstance(metadata, dict):
-        metadata = await fetch_authorization_metadata(issuer)
+        metadata = await fetch_authorization_metadata(issuer, allow_cross_host=True)
     scopes_raw = metadata.get("scopes_supported")
     scope = (
         " ".join(str(s) for s in scopes_raw if s)
@@ -309,6 +313,11 @@ async def start_custom_mcp_oauth(
     )
     if client and client.get("scope"):
         scope = str(client["scope"])
+    # A server that publishes a pre-registered public client in its metadata
+    # (MCP spec client-registration priority #1) needs no dynamic registration.
+    advertised = str(found.get("client_id") or metadata.get("client_id") or "").strip()
+    if not client and advertised:
+        client = {"client_id": advertised}
     return await _start_mcp_oauth_from_discovery(
         flow="custom_mcp",
         kind=CUSTOM_MCP_KIND,
@@ -331,10 +340,11 @@ async def refresh_custom_mcp_oauth(oauth: dict[str, Any]) -> dict[str, Any]:
     if not refresh or not issuer or not client_id:
         return oauth
     token_endpoint = str(oauth.get("oauth_token_endpoint") or "").strip()
+    allow_cross_host = oauth.get("oauth_allow_cross_host") is True
     metadata = (
         {"token_endpoint": token_endpoint}
         if token_endpoint
-        else await fetch_authorization_metadata(issuer)
+        else await fetch_authorization_metadata(issuer, allow_cross_host=allow_cross_host)
     )
     client_secret_raw = oauth.get("oauth_client_secret")
     secret = str(client_secret_raw) if client_secret_raw else None
@@ -346,6 +356,7 @@ async def refresh_custom_mcp_oauth(oauth: dict[str, Any]) -> dict[str, Any]:
         client_secret=secret,
         refresh_token=refresh,
         resource=resource,
+        allow_cross_host=allow_cross_host,
     )
     merged = dict(oauth)
     merged.update(refreshed)
@@ -365,12 +376,13 @@ async def exchange_oauth_code(
     flow = ctx.get("flow")
 
     if flow == "custom_mcp":
+        allow_cross_host = ctx.get("allow_cross_host") is True
         metadata = ctx.get("metadata")
         if not isinstance(metadata, dict):
             issuer = str(ctx.get("issuer") or "")
             if not issuer:
                 raise ValueError("missing custom MCP oauth issuer")
-            metadata = await fetch_authorization_metadata(issuer)
+            metadata = await fetch_authorization_metadata(issuer, allow_cross_host=allow_cross_host)
         client_id = str(ctx.get("client_id") or "")
         client_secret_raw = ctx.get("client_secret")
         secret = str(client_secret_raw) if client_secret_raw else None
@@ -388,6 +400,7 @@ async def exchange_oauth_code(
             redirect_uri=exchange_redirect,
             code_verifier=code_verifier,
             resource=resource,
+            allow_cross_host=allow_cross_host,
         )
 
     if flow == "mcp" or kind in mcp_oauth_kinds():

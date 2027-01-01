@@ -516,6 +516,8 @@ def build_oauth_storage(
     token_endpoint = str(tokens.get("oauth_token_endpoint") or "").strip()
     if token_endpoint:
         out["oauth_token_endpoint"] = token_endpoint
+    if tokens.get("oauth_allow_cross_host") is True:
+        out["oauth_allow_cross_host"] = True
     return out
 
 

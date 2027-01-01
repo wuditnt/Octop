@@ -196,13 +196,20 @@ async def _discover_oauth_from_mcp_url_uncached(url: str) -> dict[str, Any]:
 
     issuer = _normalize_issuer(str(servers[0]), mcp_url=url)
     try:
-        metadata = await fetch_authorization_metadata(issuer)
+        # User-defined MCP servers may advertise an authorization server whose
+        # authorize/token endpoints live on a sibling domain (Feishu Miaoda).
+        metadata = await fetch_authorization_metadata(issuer, allow_cross_host=True)
     except Exception as exc:
         return {"available": False, "error": str(exc), "issuer": issuer, "resource": resource}
 
     scopes_raw = metadata.get("scopes_supported")
     scopes = [str(s) for s in scopes_raw if s] if isinstance(scopes_raw, list) else None
-    if not metadata.get("registration_endpoint"):
+    # Some servers publish the pre-registered public client to use (MCP spec
+    # client-registration priority #1) in their metadata.
+    advertised_client = (
+        str(prm_doc.get("client_id") or metadata.get("client_id") or "").strip() or None
+    )
+    if not metadata.get("registration_endpoint") and not advertised_client:
         # Usable only with a pre-registered client (``oauth_client`` on the server).
         return {
             "available": False,
@@ -220,5 +227,6 @@ async def _discover_oauth_from_mcp_url_uncached(url: str) -> dict[str, Any]:
         "resource": resource,
         "metadata": metadata,
         "scopes_supported": scopes,
+        "client_id": advertised_client,
         "error": None,
     }

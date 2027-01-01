@@ -134,6 +134,39 @@ export function CustomMcpDrawer({
         const [loaded] = serversToCards({ [serverName]: spec });
         setCard({ ...loaded, collapsed: false });
         setPhotoUrl(avatarUrl ?? null);
+        // Restore the saved OAuth hint so 「一键授权」 shows right away for
+        // servers that previously reported OAuth (instead of only after 探测).
+        setOauthAvailable(spec.oauth?.required === true && !loaded.oauthConfigured);
+        if (!loaded.oauthConfigured && loaded.transport === "streamable_http") {
+          // Quietly detect OAuth-required servers on open so users do not have
+          // to press 探测 before seeing the authorize button.
+          void connectorsApi
+            .testCustomMcp({ name: serverName })
+            .then((result) => {
+              if (cancelled) return;
+              if (!result.ok && result.oauth?.available) {
+                setOauthAvailable(true);
+                setCard((prev) =>
+                  prev.key === loaded.key
+                    ? { ...prev, enabled: false, defaultOpen: false }
+                    : prev,
+                );
+              } else if (!result.ok && result.oauth?.client_required) {
+                setOauthClientRequired(true);
+                setCard((prev) =>
+                  prev.key === loaded.key
+                    ? {
+                        ...prev,
+                        oauthClientOpen: true,
+                        enabled: false,
+                        defaultOpen: false,
+                      }
+                    : prev,
+                );
+              }
+            })
+            .catch(() => {});
+        }
       })
       .catch((error) => {
         if (cancelled) return;

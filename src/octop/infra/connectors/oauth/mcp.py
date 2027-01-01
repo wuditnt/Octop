@@ -49,14 +49,23 @@ def resource_for_kind(kind: str) -> str | None:
     return resource or None
 
 
-async def _ensure_mcp_oauth_url(url: str, *, issuer: str, field: str) -> str:
-    """Block SSRF: only public https endpoints under the issuer domain."""
+async def _ensure_mcp_oauth_url(
+    url: str, *, issuer: str, field: str, allow_cross_host: bool = False
+) -> str:
+    """Block SSRF: only public https endpoints under the issuer domain.
+
+    ``allow_cross_host`` relaxes only the domain binding for discovered
+    metadata of user-defined MCP servers: some authorization servers serve
+    metadata on one host but authorize/token on another (for example Feishu
+    Miaoda: issuer ``uih.feishuapp.com``, endpoints ``miaoda.feishu.cn``).
+    Public-https and resolved-IP checks still apply.
+    """
     try:
         validate_https_url(url, field=field)
     except UnsafeOutboundUrl as exc:
         raise ValueError(str(exc)) from exc
     host = (urlparse(url).hostname or "").lower()
-    if not host_allowed_for_issuer(host, issuer):
+    if not allow_cross_host and not host_allowed_for_issuer(host, issuer):
         raise ValueError(f"{field}: host is not allowed for issuer")
     try:
         await validate_https_url_resolved(url, field=field)
@@ -92,16 +101,22 @@ async def manual_client_metadata(
     }
 
 
-async def _validate_metadata_endpoints(metadata: dict[str, Any], *, issuer: str) -> dict[str, Any]:
+async def _validate_metadata_endpoints(
+    metadata: dict[str, Any], *, issuer: str, allow_cross_host: bool = False
+) -> dict[str, Any]:
     for key in ("authorization_endpoint", "token_endpoint"):
-        await _ensure_mcp_oauth_url(str(metadata[key]), issuer=issuer, field=key)
+        await _ensure_mcp_oauth_url(
+            str(metadata[key]), issuer=issuer, field=key, allow_cross_host=allow_cross_host
+        )
     reg = metadata.get("registration_endpoint")
     if reg:
         await _ensure_mcp_oauth_url(str(reg), issuer=issuer, field="registration_endpoint")
     return metadata
 
 
-async def fetch_authorization_metadata(issuer: str) -> dict[str, Any]:
+async def fetch_authorization_metadata(
+    issuer: str, *, allow_cross_host: bool = False
+) -> dict[str, Any]:
     # RFC 8414 §3.1: insert the well-known suffix between authority and path.
     # A path-scoped issuer such as https://auth.example.com/realms/tenant is
     # fetched at
@@ -120,7 +135,9 @@ async def fetch_authorization_metadata(issuer: str) -> dict[str, Any]:
         raise ValueError("invalid oauth metadata")
     if not data.get("authorization_endpoint") or not data.get("token_endpoint"):
         raise ValueError("oauth metadata missing endpoints")
-    return await _validate_metadata_endpoints(data, issuer=issuer)
+    return await _validate_metadata_endpoints(
+        data, issuer=issuer, allow_cross_host=allow_cross_host
+    )
 
 
 async def register_dynamic_client(
@@ -204,11 +221,13 @@ async def exchange_authorization_code(
     redirect_uri: str,
     code_verifier: str,
     resource: str | None = None,
+    allow_cross_host: bool = False,
 ) -> dict[str, Any]:
     token_url = await _ensure_mcp_oauth_url(
         str(metadata["token_endpoint"]),
         issuer=issuer,
         field="token_endpoint",
+        allow_cross_host=allow_cross_host,
     )
     data = {
         "grant_type": "authorization_code",
@@ -246,11 +265,13 @@ async def refresh_access_token(
     client_secret: str | None,
     refresh_token: str,
     resource: str | None = None,
+    allow_cross_host: bool = False,
 ) -> dict[str, Any]:
     token_url = await _ensure_mcp_oauth_url(
         str(metadata["token_endpoint"]),
         issuer=issuer,
         field="token_endpoint",
+        allow_cross_host=allow_cross_host,
     )
     data = {
         "grant_type": "refresh_token",
