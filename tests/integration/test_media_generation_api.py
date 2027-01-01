@@ -98,7 +98,7 @@ async def test_media_provider_presets_include_all_p0_adapters(
     presets = {item["provider"]: item for item in response.json()}
     assert presets["openai-compatible"]["requires_api_key"] is False
     assert presets["openai-compatible"]["allow_http"] is True
-    assert "gpt-image-1" in presets["openai-compatible"]["image_models"]
+    assert "gpt-image-2.6-sunburst" in presets["openai-compatible"]["image_models"]
     assert presets["openai-compatible"]["video_models"] == []
     assert "doubao-seedream-5-0-pro-260628" in presets["volcengine"]["image_models"]
     assert "doubao-seedance-2-5-260628" in presets["volcengine"]["video_models"]

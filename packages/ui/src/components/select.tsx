@@ -218,6 +218,9 @@ const SelectBase = forwardRef<HTMLDivElement, SelectProps>(function Select(
   );
   const selected = value !== undefined ? value : innerValue;
   const [query, setQuery] = useState("");
+  // Prefilled single-select text (the closed value) does not filter the list
+  // until the user actually edits it.
+  const [searchDirty, setSearchDirty] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const anchorRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -240,9 +243,34 @@ const SelectBase = forwardRef<HTMLDivElement, SelectProps>(function Select(
       if (controlledOpen === undefined) setInnerOpen(next);
       onDropdownVisibleChange?.(next);
       onOpenChange?.(next);
-      if (!next) setQuery("");
+      if (next) {
+        // Prefill the search field with the current value so users can edit
+        // it in place instead of retyping the whole model id.
+        if (showSearch && !multiple) {
+          setSearchDirty(false);
+          const single =
+            selected === undefined || selected === null || selected === ""
+              ? null
+              : (selected as Primitive);
+          if (single !== null) {
+            const found = flat.find((option) => option.value === single);
+            setQuery(String(nodeToText(found?.label ?? single)));
+          }
+        }
+      } else {
+        setQuery("");
+        setSearchDirty(false);
+      }
     },
-    [controlledOpen, onDropdownVisibleChange, onOpenChange],
+    [
+      controlledOpen,
+      onDropdownVisibleChange,
+      onOpenChange,
+      flat,
+      multiple,
+      selected,
+      showSearch,
+    ],
   );
 
   useDismiss([anchorRef, surfaceRef], () => setOpen(false), open);
@@ -250,6 +278,12 @@ const SelectBase = forwardRef<HTMLDivElement, SelectProps>(function Select(
   useEffect(() => {
     if (autoFocus) inputRef.current?.focus();
   }, [autoFocus]);
+
+  useEffect(() => {
+    if (open && showSearch && !multiple && !searchDirty) {
+      inputRef.current?.select();
+    }
+  }, [open, showSearch, multiple, searchDirty]);
 
   const selectedValues: Primitive[] = useMemo(() => {
     if (multiple) {
@@ -269,7 +303,7 @@ const SelectBase = forwardRef<HTMLDivElement, SelectProps>(function Select(
   );
 
   const visibleOptions = useMemo(() => {
-    if (!query) return mergedOptions;
+    if (!query || !searchDirty) return mergedOptions;
     const lower = query.toLowerCase();
     const matches = (option: SelectOption) => {
       if (typeof filterOption === "function")
@@ -296,7 +330,14 @@ const SelectBase = forwardRef<HTMLDivElement, SelectProps>(function Select(
           ? option.options.length > 0
           : matches(option) || option.value === selected,
       );
-  }, [mergedOptions, query, filterOption, optionFilterProp, selected]);
+  }, [
+    mergedOptions,
+    query,
+    searchDirty,
+    filterOption,
+    optionFilterProp,
+    selected,
+  ]);
 
   const visibleFlat = useMemo(
     () => flattenOptions(visibleOptions),
@@ -536,14 +577,20 @@ const SelectBase = forwardRef<HTMLDivElement, SelectProps>(function Select(
         // assistive tech only name labelable elements, and a wrapper div is not.
         // Open on press, and let the following click be a no-op so a
         // single press does not toggle twice.
-        onMouseDown={() => {
+        onMouseDown={(event) => {
           if (disabled || open) return;
+          // Keep the browser's default press action from moving focus off the
+          // combobox input we focus right below, so typing after a click lands.
+          event.preventDefault();
           pressOpenedRef.current = true;
           setOpen(true);
           inputRef.current?.focus();
         }}
-        onClick={() => {
+        onClick={(event) => {
           if (disabled) return;
+          // Clicks inside the search field place the caret; they must not
+          // toggle the dropdown shut while the user is trying to type.
+          if (event.target === inputRef.current) return;
           if (pressOpenedRef.current) {
             pressOpenedRef.current = false;
             return;
@@ -599,6 +646,9 @@ const SelectBase = forwardRef<HTMLDivElement, SelectProps>(function Select(
             className={cn(
               "min-w-0 flex-1 truncate py-0.5",
               singleLabel === null && "text-muted-foreground",
+              // While searching the input owns the row; the label becomes its
+              // placeholder so the closed value never doubles up or truncates.
+              open && showSearch && "hidden",
             )}
           >
             {singleLabel === null ? placeholder : displaySingle}
@@ -626,6 +676,7 @@ const SelectBase = forwardRef<HTMLDivElement, SelectProps>(function Select(
           onChange={(event: ChangeEvent<HTMLInputElement>) => {
             if (!showSearch && !multiple) return;
             setQuery(event.target.value);
+            setSearchDirty(true);
             onSearch?.(event.target.value);
             if (!open) setOpen(true);
           }}
@@ -640,9 +691,17 @@ const SelectBase = forwardRef<HTMLDivElement, SelectProps>(function Select(
             multiple && visibleTags.length > 0 && "ml-0.5 flex-none basis-15",
           )}
           placeholder={
-            multiple && selectedValues.length === 0
-              ? String(nodeToText(placeholder))
-              : undefined
+            multiple
+              ? selectedValues.length === 0
+                ? String(nodeToText(placeholder))
+                : undefined
+              : open && showSearch
+                ? singleLabel !== null
+                  ? String(nodeToText(singleLabel))
+                  : placeholder !== undefined && placeholder !== null
+                    ? String(nodeToText(placeholder))
+                    : undefined
+                : undefined
           }
         />
         <span className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1 text-muted-foreground">

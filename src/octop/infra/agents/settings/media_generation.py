@@ -200,7 +200,12 @@ MEDIA_PROVIDER_PRESETS: dict[MediaProviderName, MediaProviderPreset] = {
         provider="openai-compatible",
         display_name="OpenAI Compatible",
         base_url="https://api.openai.com/v1",
-        image_models=("gpt-image-1", "dall-e-3"),
+        image_models=(
+            "gpt-image-2.6-sunburst",
+            "gpt-image-2.6-flare",
+            "gpt-image-2.5-sunburst",
+            "gpt-image-2.5-flare",
+        ),
         video_models=(),
         requires_api_key=False,
         allow_http=True,
